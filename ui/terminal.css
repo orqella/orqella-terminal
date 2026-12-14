@@ -329,6 +329,7 @@ button { color: inherit; }
     border-radius: 18px 18px 0 0;
     padding: 8px 12px calc(12px + env(safe-area-inset-bottom));
   }
+  .text-sheet { transform: none; }
   .sheet-grabber {
     display: block;
     width: 36px;
