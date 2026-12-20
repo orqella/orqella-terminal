@@ -49,15 +49,15 @@
     creating: false,
   };
 
-  // Optional Dashboard presentation channel. It carries only our tab labels
-  // and local UI actions. Each document owns its own PTYs, storage and socket.
+  // Dashboard and reviewed Home Screen groups can host the tab strip.
+  // Only labels and UI actions cross this port, never PTYs, storage or input.
   async function joinTabs(context) {
     const query = new URLSearchParams(location.search);
     state.secondary = query.get("__orqella_pane") === "1" ||
       (location.pathname === "/module-bootstrap.html" && query.get("path") === "/?__orqella_pane=1");
-    if (!state.secondary && context.instances?.tabs !== 1) return;
+    if ((!state.secondary || context.standalone) && context.instances?.tabs !== 1) return;
     const nonce = new URLSearchParams(location.hash.slice(1)).get("__orqella_frame");
-    if (!nonce || context.standalone || context.surface !== "page" || parent === window) return;
+    if (!nonce || context.surface !== "page" || parent === window) return;
     const { port1, port2 } = new MessageChannel();
     const joined = await new Promise(resolve => {
       const timer = setTimeout(() => resolve(null), 5000);

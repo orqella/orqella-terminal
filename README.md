@@ -60,6 +60,11 @@ preferences and close confirmation. The shared tab strip belongs to the
 dashboard. Leaving the page detaches the views; open Terminal on the machine
 that owns a shell to reattach later. Older dashboards use local tabs.
 
+For a Home Screen icon, select **Add to Home Screen → Choose machines**
+in Orqella and review each copy. On a compatible hub, **＋** offers only
+those machines. A **This machine only** icon keeps its local tabs. To change
+an existing group, use **Add to Home Screen → Manage**.
+
 ## Mobile
 
 - The terminal page is fixed-height and avoids body scrolling.
