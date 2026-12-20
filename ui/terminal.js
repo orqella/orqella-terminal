@@ -44,7 +44,54 @@
     touchStart: null,
     touchMoved: false,
     pendingCloseId: null,
+    tabsPort: null,
+    secondary: false,
+    creating: false,
   };
+
+  // Optional Dashboard presentation channel. It carries only our tab labels
+  // and local UI actions. Each document owns its own PTYs, storage and socket.
+  async function joinTabs(context) {
+    const query = new URLSearchParams(location.search);
+    state.secondary = query.get("__orqella_pane") === "1" ||
+      (location.pathname === "/module-bootstrap.html" && query.get("path") === "/?__orqella_pane=1");
+    if (!state.secondary && context.instances?.tabs !== 1) return;
+    const nonce = new URLSearchParams(location.hash.slice(1)).get("__orqella_frame");
+    if (!nonce || context.standalone || context.surface !== "page" || parent === window) return;
+    const { port1, port2 } = new MessageChannel();
+    const joined = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(null), 5000);
+      port1.onmessage = ({ data }) => {
+        if (data?.type !== "join" || data.secondary !== state.secondary) return;
+        clearTimeout(timer);
+        resolve(data);
+      };
+      parent.postMessage({ type: "orqella:instance-tabs", nonce }, context.origin, [port2]);
+    });
+    if (!joined) return port1.close();
+    state.tabsPort = port1;
+    document.querySelector(".topbar").hidden = true;
+    port1.onmessage = ({ data }) => {
+      if (!data || window.orqella.context?.paused) return;
+      if (["select", "close", "new"].includes(data.type)) {
+        toggleMenu(false);
+        hideCloseDialog();
+        closeTextSheet(null);
+      }
+      if (data.type === "new") createSession();
+      if (data.type === "menu") toggleMenu();
+      if (data.type === "select" || data.type === "close") {
+        if (!state.sessions.some(session => session.id === data.id)) return;
+        attachTo(data.id, data.type !== "close");
+        if (data.type === "close") requestCloseSession(data.id);
+      }
+    };
+  }
+
+  function newTab() {
+    if (state.tabsPort) state.tabsPort.postMessage({ type: "choose" });
+    else createSession();
+  }
 
   function toast(message, bad = false) {
     const el = $("toast");
@@ -163,7 +210,7 @@
   }
 
   function fitTerminal() {
-    if (!state.term || !state.fit) return;
+    if (!state.term || !state.fit || !$("terminalWrap").clientWidth) return;
     try {
       state.fit.fit();
       sendResize();
@@ -187,6 +234,15 @@
   }
 
   function renderTabs() {
+    if (state.tabsPort) {
+      state.tabsPort.postMessage({
+        type: "tabs", selected: state.activeId,
+        tabs: state.sessions.map(({ id, title, status }) => ({
+          id, title: `${title || "Terminal"}${status === "exited" ? " · exited" : ""}`,
+        })),
+      });
+      return;
+    }
     const tabs = $("tabs");
     if (!state.sessions.length) {
       tabs.innerHTML = "";
@@ -231,7 +287,10 @@
       const result = await api("/api/status");
       state.status = result;
       state.wsToken = result.ws_token || "";
-      state.sessions = result.sessions || [];
+      // A secondary pane starts empty. Selecting it must create exactly one
+      // new tab, without adopting an unrelated shell already on that machine.
+      state.sessions = state.secondary ? [] : result.sessions || [];
+      if (state.secondary) return;
       if (state.activeId && !state.sessions.some((session) => session.id === state.activeId)) {
         state.activeId = null;
       }
@@ -266,6 +325,8 @@
   }
 
   async function createSession(payload = {}, focus = true) {
+    if (state.creating) return;
+    state.creating = true;
     try {
       const result = await api("/api/sessions", "POST", {
         cols: state.term?.cols || 80,
@@ -274,19 +335,16 @@
       });
       const session = result.session;
       state.sessions.push(session);
-      state.lastSession = session.id;
-      savePrefs();
-      hideEmpty();
-      renderAll();
       await attachTo(session.id, focus);
       toast("New tab opened");
     } catch (error) {
       if (!state.sessions.length) showEmpty();
       toast(String(error.message || error), true);
-    }
+    } finally { state.creating = false; }
   }
 
   function disconnectSocket() {
+    state.generation++;
     state.intentionalClose = true;
     clearTimeout(state.retryTimer);
     state.retryTimer = null;
@@ -328,8 +386,12 @@
     if (!state.wsToken) {
       try {
         const result = await api("/api/status");
+        if (generation !== state.generation) return;
         state.wsToken = result.ws_token || "";
-        state.sessions = result.sessions || [];
+        const sessions = result.sessions || [];
+        state.sessions = state.secondary
+          ? sessions.filter(session => state.sessions.some(current => current.id === session.id))
+          : sessions;
         if (!state.sessions.some((session) => session.id === sessionId)) {
           state.activeId = null;
           showBanner("This tab ended while the terminal was disconnected.");
@@ -358,7 +420,9 @@
       hideBanner();
       fitTerminal();
       sendResize();
-      if (focus && !isMobile()) setTimeout(() => state.term.focus(), 20);
+      if (focus && !isMobile()) setTimeout(() => {
+        if (generation === state.generation && $("terminalWrap").clientWidth) state.term.focus();
+      }, 20);
     };
     socket.onmessage = (event) => {
       if (generation !== state.generation) return;
@@ -414,7 +478,7 @@
   }
 
   function sendInput(data) {
-    if (!data) return;
+    if (!data || state.creating || !$("terminalWrap").clientWidth) return;
     if (state.selectMode) exitSelectionMode(true);
     sendJson({ type: "input", data });
   }
@@ -771,13 +835,14 @@
   }
 
   async function pasteClipboard() {
+    const generation = state.generation;
     let text = "";
     try {
       text = await navigator.clipboard.readText();
     } catch (_) {
       text = (await openTextSheet("Paste into terminal", "", "paste")) || "";
     }
-    if (text) {
+    if (text && generation === state.generation && $("terminalWrap").clientWidth) {
       state.term.paste(text);
       state.term.focus();
     }
@@ -936,8 +1001,8 @@
   }
 
   function bindUi() {
-    $("newButton").onclick = () => createSession({});
-    $("emptyNew").onclick = () => createSession({});
+    $("newButton").onclick = newTab;
+    $("emptyNew").onclick = newTab;
     $("menuBackdrop").onclick = () => toggleMenu(false);
     $("menuButton").onclick = () => toggleMenu();
     $("menuClose").onclick = () => toggleMenu(false);
@@ -1011,7 +1076,7 @@
         }
       } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "t") {
         event.preventDefault();
-        createSession({});
+        newTab();
       } else if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "w") {
         event.preventDefault();
         if (state.activeId) requestCloseSession(state.activeId);
@@ -1061,9 +1126,15 @@
     syncThemeColor();
     renderKeys();
     if (state.config.mobile_toolbar === false) $("keybar").hidden = true;
-    await loadPrefs();
+    await Promise.all([loadPrefs(), joinTabs(context)]);
+    if (state.secondary && !state.tabsPort) {
+      showBanner("This tab is no longer connected to its dashboard.");
+      return;
+    }
     state.term.options.fontSize = state.fontSize;
     await refresh();
+    state.tabsPort?.postMessage({ type: "joined" });
+    renderTabs();
     requestAnimationFrame(() => {
       fitTerminal();
       if (state.activeId && !isMobile()) state.term.focus();

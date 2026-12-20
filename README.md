@@ -53,6 +53,13 @@ closed. Create a tab with **＋**; close it from the tab strip or the menu. The
 page uses its own confirmation dialog because module iframes cannot use the
 browser's native `confirm()` modal.
 
+With an instance-tabs Dashboard, **＋** offers the machines running this
+version of Terminal. If only one is available, it opens a tab directly.
+Each machine runs its own shell and handles its own keyboard input, output,
+preferences and close confirmation. The shared tab strip belongs to the
+dashboard. Leaving the page detaches the views; open Terminal on the machine
+that owns a shell to reattach later. Older dashboards use local tabs.
+
 ## Mobile
 
 - The terminal page is fixed-height and avoids body scrolling.

@@ -10,6 +10,9 @@ icon = "ui/icon.svg"
 node_scope = "node"
 permissions = ["backend", "storage"]
 
+[instances]
+navigation = 1
+
 [ui]
 surface = "page"
 
