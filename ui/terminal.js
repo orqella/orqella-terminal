@@ -23,6 +23,8 @@
     term: null,
     fit: null,
     socket: null,
+    ready: false,
+    interrupted: false,
     generation: 0,
     intentionalClose: false,
     retryTimer: null,
@@ -48,6 +50,10 @@
     secondary: false,
     creating: false,
   };
+
+  const available = () => !state.context?.paused &&
+    state.context?.module?.granted_permissions?.includes("backend") !== false;
+  const machine = () => state.context?.node?.name || "this computer";
 
   // Dashboard and reviewed Home Screen groups can host the tab strip.
   // Only labels and UI actions cross this port, never PTYs, storage or input.
@@ -283,8 +289,11 @@
   }
 
   async function refresh() {
+    if (!available()) return;
+    const generation = state.generation;
     try {
       const result = await api("/api/status");
+      if (generation !== state.generation || !available()) return;
       state.status = result;
       state.wsToken = result.ws_token || "";
       // A secondary pane starts empty. Selecting it must create exactly one
@@ -325,7 +334,7 @@
   }
 
   async function createSession(payload = {}, focus = true) {
-    if (state.creating) return;
+    if (state.creating || !available()) return;
     state.creating = true;
     try {
       const result = await api("/api/sessions", "POST", {
@@ -339,11 +348,12 @@
       toast("New tab opened");
     } catch (error) {
       if (!state.sessions.length) showEmpty();
-      toast(String(error.message || error), true);
+      toast(`New tab unconfirmed on ${machine()}. Check tabs before trying again.`, true);
     } finally { state.creating = false; }
   }
 
   function disconnectSocket() {
+    state.ready = false;
     state.generation++;
     state.intentionalClose = true;
     clearTimeout(state.retryTimer);
@@ -355,6 +365,7 @@
   }
 
   async function attachTo(sessionId, focus = true) {
+    if (!available()) return;
     const session = state.sessions.find((item) => item.id === sessionId);
     if (!session) return;
     if (state.activeId === sessionId && state.socket && state.socket.readyState === WebSocket.OPEN) {
@@ -379,6 +390,9 @@
   }
 
   async function connectSocket(sessionId, focus) {
+    if (!available()) return;
+    if (state.socket) disconnectSocket();
+    state.ready = false;
     const generation = ++state.generation;
     state.intentionalClose = false;
     clearTimeout(state.retryTimer);
@@ -417,7 +431,7 @@
     socket.onopen = () => {
       if (generation !== state.generation) return;
       state.retryDelay = 900;
-      hideBanner();
+      showBanner(`Checking shell on ${machine()}…`);
       fitTerminal();
       sendResize();
       if (focus && !isMobile()) setTimeout(() => {
@@ -433,6 +447,8 @@
       let message;
       try { message = JSON.parse(event.data); } catch (_) { return; }
       if (message.type === "ready" && message.session) {
+        if (message.session.id !== sessionId) return;
+        state.ready = message.session.status !== "exited";
         const updated = { ...message.session, attached: Math.max(1, Number(message.session.attached || 0)) };
         const index = state.sessions.findIndex((item) => item.id === updated.id);
         if (index >= 0) state.sessions[index] = { ...state.sessions[index], ...updated };
@@ -441,8 +457,13 @@
           showBanner("This tab has exited. Close it or open a new tab.");
         } else {
           hideBanner();
+          if (state.interrupted) {
+            toast(`Reattached on ${machine()}. Check the last input. Nothing was resent.`);
+            state.interrupted = false;
+          }
         }
       } else if (message.type === "exit") {
+        state.ready = false;
         showBanner("Tab exited. Close it or open a new tab.");
         const current = state.sessions.find((item) => item.id === state.activeId);
         if (current) current.status = "exited";
@@ -455,12 +476,14 @@
     };
     socket.onclose = () => {
       if (generation !== state.generation || state.intentionalClose) return;
+      state.ready = false;
+      state.interrupted = true;
       const session = state.sessions.find((item) => item.id === state.activeId);
       if (session?.status === "exited") {
         showBanner("Tab exited. Close it or open a new tab.");
         return;
       }
-      showBanner(`Connection lost · retrying in ${Math.round(state.retryDelay / 1000)}s`);
+      showBanner(`Connection lost · last input unconfirmed. Reconnecting in ${Math.round(state.retryDelay / 1000)}s`);
       clearTimeout(state.retryTimer);
       state.wsToken = "";
       state.retryTimer = setTimeout(() => {
@@ -472,13 +495,16 @@
   }
 
   function sendJson(payload) {
-    if (state.socket && state.socket.readyState === WebSocket.OPEN) {
+    if (available() && state.socket && state.socket.readyState === WebSocket.OPEN) {
       state.socket.send(JSON.stringify(payload));
     }
   }
 
   function sendInput(data) {
     if (!data || state.creating || !$("terminalWrap").clientWidth) return;
+    if (!available() || !state.ready || state.socket?.readyState !== WebSocket.OPEN) {
+      return toast("Input not sent. Wait for this shell to reconnect.", true);
+    }
     if (state.selectMode) exitSelectionMode(true);
     sendJson({ type: "input", data });
   }
@@ -496,7 +522,7 @@
       return;
     }
     state.pendingCloseId = sessionId;
-    $("closeText").textContent = `End ${session.title || "this tab"} and its shell?`;
+    $("closeText").textContent = `Stop ${session.title || "this shell"} on ${machine()} for everyone attached? Leave the page to detach and keep it running.`;
     $("closeBackdrop").hidden = false;
     $("closeDialog").hidden = false;
     setTimeout(() => $("closeCancel").focus(), 0);
@@ -509,6 +535,7 @@
   }
 
   async function closeSession(sessionId) {
+    if (!available()) return;
     const session = state.sessions.find((item) => item.id === sessionId);
     if (!session) return;
     try {
@@ -1116,6 +1143,22 @@
     });
   }
 
+  function connectionChanged(next) {
+    const wasAvailable = available();
+    state.context = next;
+    $("machine").textContent = `${machine()} · Leaving detaches · Restart ends shells`;
+    if (!available()) {
+      state.interrupted = true;
+      state.wsToken = "";
+      disconnectSocket();
+      hideCloseDialog();
+      showBanner(next.paused ? "Access paused · last input unconfirmed" : "Background program access ended");
+    } else if (!wasAvailable) {
+      if (state.activeId) connectSocket(state.activeId, false);
+      else refresh();
+    }
+  }
+
   window.orqella.ready(async (context) => {
     state.context = context;
     state.config = context.config || {};
@@ -1132,6 +1175,8 @@
       return;
     }
     state.term.options.fontSize = state.fontSize;
+    window.orqella.onContext?.(connectionChanged);
+    connectionChanged(window.orqella.context || context);
     await refresh();
     state.tabsPort?.postMessage({ type: "joined" });
     renderTabs();
