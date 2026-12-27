@@ -2,10 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 
-test("rotation, pause, reconnect and close keep the same shell without replay", async t => {
+async function openTerminal(t) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 360, height: 700 } });
+  const page = await browser.newPage({ viewport: { width: 360, height: 700 }, hasTouch: true });
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
@@ -39,20 +39,88 @@ test("rotation, pause, reconnect and close keep the same shell without replay", 
   await page.goto(new URL("../ui/index.html", import.meta.url).href);
   const ready = n => page.waitForFunction(n => sockets.length === n && sockets.at(-1).readyState === 1, n);
   await ready(1);
+  return { page, ready, errors };
+}
+
+test("mobile modifiers apply once to soft keyboard input, including combined Ctrl+Alt", async t => {
+  const { page, errors } = await openTerminal(t);
+  const key = name => page.locator("#keysPrimary").getByRole("button", { name, exact: true });
+  const ctrl = key("Ctrl"), alt = key("Alt");
+  await page.locator(".xterm-helper-textarea").focus();
+  await ctrl.tap();
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "true");
+  // Soft keyboards can commit text without a keydown or keypress.
+  await page.keyboard.insertText("c");
+  assert.deepEqual(await page.evaluate(() => writes), ["\x03"]);
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "false");
+  await page.keyboard.insertText("c");
+  await alt.tap();
+  await page.keyboard.insertText("b");
+  assert.equal(await alt.getAttribute("aria-pressed"), "false");
+  await ctrl.tap();
+  await alt.tap();
+  await page.keyboard.insertText("D");
+  await ctrl.tap();
+  await page.keyboard.type("z");
+  await alt.tap();
+  await alt.tap();
+  await page.keyboard.type("x");
+  assert.deepEqual(await page.evaluate(() => writes), ["\x03", "c", "\x1bb", "\x1b\x04", "\x1a", "x"]);
+  assert.deepEqual(errors, []);
+});
+
+test("modifiers work with the key bar and palette, and skip terminal replies and paste", async t => {
+  const { page, errors } = await openTerminal(t);
+  const key = name => page.locator("#keysPrimary").getByRole("button", { name, exact: true });
+  const ctrl = key("Ctrl"), alt = key("Alt");
+  await ctrl.tap();
+  // Tapping the modifier with the keyboard closed should focus the terminal.
+  assert.equal(await page.evaluate(() => document.activeElement.classList.contains("xterm-helper-textarea")), true);
+  await page.evaluate(() => {
+    const data = new TextEncoder().encode("\x1b[6n").buffer;
+    sockets.at(-1).onmessage({ data });
+  });
+  await page.waitForFunction(() => writes.length === 1);
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "true");
+  await page.keyboard.insertText("C");
+  await alt.tap();
+  await key("←").tap();
+  await ctrl.tap();
+  await page.locator("#menuButton").tap();
+  await page.locator("#keyPalette").getByRole("button", {name: "Space", exact: true}).tap();
+  await ctrl.tap();
+  await page.locator(".xterm-helper-textarea").evaluate(input => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "c");
+    input.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+  });
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "false");
+  await alt.tap();
+  await page.keyboard.insertText("word");
+  await page.keyboard.insertText("b");
+  assert.deepEqual(await page.evaluate(() => writes), ["\x1b[1;1R", "\x03", "\x1b[1;3D", "\x00", "c", "word", "b"]);
+  assert.deepEqual(errors, []);
+});
+
+test("rotation, pause, reconnect and close keep the same shell without replay", async t => {
+  const { page, ready, errors } = await openTerminal(t);
   assert.match(await page.locator("#machine").innerText(), /Studio.*detaches.*Restart/);
   await page.locator(".xterm-helper-textarea").focus();
   await page.keyboard.type("a");
   await page.setViewportSize({ width: 700, height: 360 });
+  await page.getByRole("button", { name: "Ctrl", exact: true }).tap();
   await page.evaluate(() => pause(true));
   await page.keyboard.type("b");
   await page.evaluate(() => pause(false));
   await ready(2);
   await page.keyboard.type("c");
+  await page.getByRole("button", { name: "Alt", exact: true }).tap();
   await page.evaluate(() => sockets.at(-1).close());
   await ready(3);
+  await page.keyboard.insertText("d");
   await page.click("[data-close-tab]");
   assert.match(await page.locator("#closeText").innerText(), /Stop Example on Studio.*detach/);
   await page.click("#closeCancel");
-  assert.deepEqual(await page.evaluate(() => writes), ["a","c"]);
+  assert.deepEqual(await page.evaluate(() => writes), ["a","c","d"]);
   assert.deepEqual(errors, []);
 });

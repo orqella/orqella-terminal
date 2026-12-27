@@ -70,6 +70,10 @@ an existing group, use **Add to Home Screen → Manage**.
 - The terminal page is fixed-height and avoids body scrolling.
 - The key bar is mobile-only, sits above the on-screen keyboard, and respects
   safe areas. It keeps Esc, Tab, Ctrl/Alt, arrows, and the keyboard toggle.
+- Tap **Ctrl**, then type **c** on the phone keyboard to interrupt a running
+  command. **Alt** works the same way. You can combine the toggles or tap an
+  active toggle again to cancel it. They reset after one key, on paste, or
+  when the shell disconnects.
 - The ⌨ key toggles the on-screen keyboard; it does not only summon it.
 - The **⋯** palette adds navigation/function keys and actions such as Paste,
   Copy, Select all, Clear, font sizing, Fit, Reconnect, and Close tab.

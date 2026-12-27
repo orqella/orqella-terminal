@@ -189,7 +189,9 @@
       state.term.unicode.activeVersion = "11";
     } catch (_) {}
     state.term.open($("terminal"));
-    state.term.onData((data) => sendInput(data));
+    // A one-character paste also reaches onData. Disarm before xterm reads it.
+    $("terminal").addEventListener("paste", clearModifiers, true);
+    state.term.onData(sendInput);
     state.term.onResize(() => sendResize());
     state.term.onSelectionChange(() => updateSelectionBar());
     state.term.onTitleChange((title) => {
@@ -354,6 +356,7 @@
 
   function disconnectSocket() {
     state.ready = false;
+    clearModifiers();
     state.generation++;
     state.intentionalClose = true;
     clearTimeout(state.retryTimer);
@@ -464,6 +467,7 @@
         }
       } else if (message.type === "exit") {
         state.ready = false;
+        clearModifiers();
         showBanner("Tab exited. Close it or open a new tab.");
         const current = state.sessions.find((item) => item.id === state.activeId);
         if (current) current.status = "exited";
@@ -477,6 +481,7 @@
     socket.onclose = () => {
       if (generation !== state.generation || state.intentionalClose) return;
       state.ready = false;
+      clearModifiers();
       state.interrupted = true;
       const session = state.sessions.find((item) => item.id === state.activeId);
       if (session?.status === "exited") {
@@ -506,7 +511,7 @@
       return toast("Input not sent. Wait for this shell to reconnect.", true);
     }
     if (state.selectMode) exitSelectionMode(true);
-    sendJson({ type: "input", data });
+    sendJson({ type: "input", data: applyModifiers(data) });
   }
 
   function sendResize() {
@@ -870,6 +875,7 @@
       text = (await openTextSheet("Paste into terminal", "", "paste")) || "";
     }
     if (text && generation === state.generation && $("terminalWrap").clientWidth) {
+      clearModifiers();
       state.term.paste(text);
       state.term.focus();
     }
@@ -900,23 +906,36 @@
     fitTerminal();
   }
 
-  function keySequence(def) {
-    let data = def.data || def.letter || "";
-    if (def.ctrl) {
-      const code = def.ctrl.toUpperCase().charCodeAt(0);
-      data = String.fromCharCode(code & 31);
+  function clearModifiers() {
+    if (!state.ctrl && !state.alt) return;
+    state.ctrl = state.alt = false;
+    renderKeys();
+  }
+
+  // Soft keyboards may only emit committed text, with no usable keydown.
+  // Apply the toggles once, where keyboard, toolbar and palette input meet.
+  function applyModifiers(data) {
+    const { ctrl, alt } = state;
+    if (!ctrl && !alt) return data;
+    if (data.length > 1 && data.startsWith("\x1b")) {
+      // Modify navigation keys, but leave terminal replies (e.g. cursor
+      // position reports) alone without consuming the next key.
+      const cursor = /^\x1b(?:\[|O)([ABCDHF])$/.exec(data);
+      const edit = /^\x1b\[([356])~$/.exec(data);
+      if (!cursor && !edit) return data;
+      clearModifiers();
+      const modifier = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+      return `\x1b[${edit ? edit[1] : 1};${modifier}${cursor ? cursor[1] : "~"}`;
     }
-    if (state.ctrl && def.letter) {
-      data = String.fromCharCode(def.letter.toUpperCase().charCodeAt(0) & 31);
-    } else if (state.alt && data) {
-      data = `\x1b${data}`;
+    clearModifiers();
+    if (!/^.$/su.test(data)) return data;
+    // ASCII letters, space and @ through _ have conventional control codes.
+    if (ctrl && /^[ a-z@-_]$/.test(data)) {
+      data = String.fromCharCode(data.charCodeAt(0) & 31);
+    } else if (ctrl && data === "?") {
+      data = "\x7f";
     }
-    if (state.ctrl || state.alt) {
-      state.ctrl = false;
-      state.alt = false;
-      renderKeys();
-    }
-    sendInput(data);
+    return alt ? `\x1b${data}` : data;
   }
 
   const KEY_DEFS = [
@@ -993,7 +1012,7 @@
       const classes = ["key", def.icon ? "icon" : "", def.keyboard ? "keyboard" : "", active ? "active" : ""]
         .filter(Boolean)
         .join(" ");
-      const pressed = def.toggle || def.keyboard ? ` aria-pressed="${active}"` : "";
+      const pressed = def.toggle || def.keyboard ? ` aria-pressed="${Boolean(active)}"` : "";
       html += `<button class="${classes}" type="button" data-key="${index}"${pressed}>${esc(def.label)}</button>`;
     });
     if (group) html += "</div>";
@@ -1002,11 +1021,16 @@
       button.addEventListener("pointerdown", (event) => event.preventDefault());
       button.onclick = () => {
         const def = KEY_DEFS[Number(button.dataset.key)];
-        if (def.toggle === "ctrl") { state.ctrl = !state.ctrl; renderKeys(); return; }
-        if (def.toggle === "alt") { state.alt = !state.alt; renderKeys(); return; }
+        if (def.toggle) {
+          if (!state.ready || state.creating) return;
+          state[def.toggle] = !state[def.toggle];
+          renderKeys();
+          state.term.focus();
+          return;
+        }
         if (def.action === "keyboard") { toggleKeyboard(); return; }
         if (isMobile() && navigator.vibrate) navigator.vibrate(6);
-        keySequence(def);
+        sendInput(def.data);
       };
     });
   }
