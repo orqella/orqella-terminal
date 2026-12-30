@@ -6,8 +6,7 @@ Branch: `platform-demulsification` · PR target: `main`
 [Full plan](https://github.com/orqella/orqella/blob/platform-demulsification/docs/platform-demulsification/PLAN.md)
 
 This is the long-running research, prototyping, development, integration and
-completion branch for this repository. Status: prepared; awaiting the owner's
-implementation `/goal`.
+completion branch for this repository. Status: implementation in progress.
 
 ## Responsibilities
 
@@ -27,3 +26,20 @@ Terminal remains local to its selected machine.
 Exercise Home closure, interruption, two views, renderer loss and sidecar
 restart, recording attachment identity and input delivery. Coordinate the
 Surface Host and checkpoint contracts with Core/Kit.
+
+## Device-local recovery evidence
+
+Implemented `terminal.view` checkpoints for session IDs/creation identities,
+active selection and paste-sheet drafts. Restored views reattach matching
+sessions only. Missing/replaced sessions stay empty without auto-start.
+Saved pastes remain reviewable, including uncertain insertion; they are never
+inserted by restoration. PTY input/output streams are not checkpointed.
+
+Validation: 20 backend tests and 5 Chromium continuity tests passed, along with
+syntax/module validation. A separate packaged-Kit/real-daemon journey passed:
+two surviving PTYs, reload to the selected session, no additional session
+creation, then both sessions ended externally and reload stayed empty.
+The test compares session IDs rather than shell-controlled OSC titles.
+
+Native independent ownership, durable renewal and physical-phone acceptance
+remain open.

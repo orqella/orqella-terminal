@@ -49,7 +49,60 @@
     tabsPort: null,
     secondary: false,
     creating: false,
+    recovery: null,
+    restored: null,
+    pasteDrafts: new Map(),
   };
+  let saving, savePending = false;
+  function recoveryStatus(message) {
+    $("recoveryStatus").textContent = message;
+    $("recoveryStatus").hidden = !message;
+  }
+  function checkpoint() {
+    if (!state.recovery) return Promise.resolve(true);
+    savePending = true;
+    saving ??= (async () => {
+      try {
+        while (savePending) {
+          savePending = false;
+          const snapshot = {
+            sessions: state.sessions.map(session => ({ id: session.id, created: session.created_at || "" })),
+            active: state.activeId || "", drafts: [...state.pasteDrafts].map(([session, draft]) => ({ session, ...draft })),
+          };
+          if (state.restored) state.restored.sessions = snapshot.sessions;
+          await state.recovery.save(snapshot, { dirty: state.pasteDrafts.size > 0 });
+        }
+        recoveryStatus("");
+        return true;
+      } catch (error) {
+        recoveryStatus(`Draft recovery: ${error.message} Keep this view open.`);
+        return false;
+      }
+    })().finally(() => { saving = undefined; });
+    return saving;
+  }
+  async function initRecovery() {
+    if (state.context.view_state !== 1) return;
+    try {
+      state.recovery = await window.orqella.viewState({
+        schema: "terminal.view", version: 1,
+        restore(saved) {
+          if (!saved) return true;
+          if (!Array.isArray(saved.sessions) || !Array.isArray(saved.drafts) || typeof saved.active !== "string" ||
+              saved.sessions.some(row => !row || typeof row.id !== "string" || typeof row.created !== "string") ||
+              saved.drafts.some(row => !row || typeof row.session !== "string" || typeof row.text !== "string" ||
+                typeof row.uncertain !== "boolean") ||
+              new Set(saved.sessions.map(row => row.id)).size !== saved.sessions.length ||
+              new Set(saved.drafts.map(row => row.session)).size !== saved.drafts.length) return false;
+          state.restored = saved;
+          state.autoStarted = true;
+          state.lastSession = saved.active;
+          state.pasteDrafts = new Map(saved.drafts.map(({ session, ...draft }) => [session, draft]));
+          return true;
+        },
+      });
+    } catch (error) { recoveryStatus(`Draft recovery unavailable: ${error.message}`); state.autoStarted = true; }
+  }
 
   const available = () => !state.context?.paused &&
     state.context?.module?.granted_permissions?.includes("backend") !== false;
@@ -288,6 +341,7 @@
 
   function renderAll() {
     renderTabs();
+    checkpoint();
   }
 
   async function refresh() {
@@ -300,8 +354,11 @@
       state.wsToken = result.ws_token || "";
       // A secondary pane starts empty. Selecting it must create exactly one
       // new tab, without adopting an unrelated shell already on that machine.
-      state.sessions = state.secondary ? [] : result.sessions || [];
-      if (state.secondary) return;
+      const refs = state.restored?.sessions;
+      state.sessions = refs ? (result.sessions || []).filter(session =>
+        refs.some(row => row.id === session.id && row.created === (session.created_at || "")))
+        : state.secondary ? [] : result.sessions || [];
+      if (state.secondary && !state.restored) return;
       if (state.activeId && !state.sessions.some((session) => session.id === state.activeId)) {
         state.activeId = null;
       }
@@ -382,6 +439,7 @@
     state.lastSession = sessionId;
     state.autoStarted = true;
     savePrefs();
+    checkpoint();
     hideEmpty();
     exitSelectionMode(true);
     state.term.reset();
@@ -406,8 +464,9 @@
         if (generation !== state.generation) return;
         state.wsToken = result.ws_token || "";
         const sessions = result.sessions || [];
-        state.sessions = state.secondary
-          ? sessions.filter(session => state.sessions.some(current => current.id === session.id))
+        state.sessions = state.secondary || state.restored
+          ? sessions.filter(session => state.sessions.some(current =>
+            current.id === session.id && current.created_at === session.created_at))
           : sessions;
         if (!state.sessions.some((session) => session.id === sessionId)) {
           state.activeId = null;
@@ -839,6 +898,7 @@
 
   let textSheetResolve = null;
   let textSheetMode = "copy";
+  let textSheetSession = "";
 
   function closeTextSheet(value = null) {
     if (!textSheetResolve) return;
@@ -853,6 +913,7 @@
     return new Promise((resolve) => {
       textSheetResolve = resolve;
       textSheetMode = mode;
+      textSheetSession = state.activeId || "";
       $("textSheetTitle").textContent = title;
       $("textSheetInput").value = value || "";
       $("textSheetInput").readOnly = mode === "copy";
@@ -868,13 +929,19 @@
 
   async function pasteClipboard() {
     const generation = state.generation;
+    const session = state.activeId;
     let text = "";
     try {
       text = await navigator.clipboard.readText();
     } catch (_) {
-      text = (await openTextSheet("Paste into terminal", "", "paste")) || "";
+      const saved = state.pasteDrafts.get(session);
+      text = (await openTextSheet(saved?.uncertain
+        ? "Check previous paste before inserting again" : "Paste into terminal", saved?.text || "", "paste")) || "";
     }
-    if (text && generation === state.generation && $("terminalWrap").clientWidth) {
+    if (text && generation === state.generation && available() && $("terminalWrap").clientWidth) {
+      state.pasteDrafts.set(session, { text, uncertain: true });
+      await checkpoint();
+      if (generation !== state.generation || !available()) return;
       clearModifiers();
       state.term.paste(text);
       state.term.focus();
@@ -1079,6 +1146,24 @@
         $("textSheetOk").click();
       }
     });
+    $("textSheetInput").addEventListener("input", () => {
+      if (textSheetMode !== "paste" || !textSheetSession) return;
+      const text = $("textSheetInput").value;
+      if (text) state.pasteDrafts.set(textSheetSession, { text, uncertain: false });
+      else state.pasteDrafts.delete(textSheetSession);
+      checkpoint();
+    });
+    $("savedPastes").onclick = () => {
+      toggleMenu(false);
+      // Reading a saved paste is never an instruction to insert it into a PTY.
+      const text = [...state.pasteDrafts].map(([id, draft]) =>
+        `${id}${draft.uncertain ? " · insertion unconfirmed; check terminal first" : " · unsent"}\n${draft.text}`).join("\n\n");
+      void openTextSheet("Saved pastes", text || "No saved pastes.", "copy");
+    };
+    $("discardPastes").onclick = async () => {
+      state.pasteDrafts.clear();
+      if (await checkpoint()) toast("Saved pastes discarded.");
+    };
     $("reconnectButton").onclick = () => {
       if (state.activeId) connectSocket(state.activeId, true);
     };
@@ -1193,7 +1278,9 @@
     syncThemeColor();
     renderKeys();
     if (state.config.mobile_toolbar === false) $("keybar").hidden = true;
-    await Promise.all([loadPrefs(), joinTabs(context)]);
+    await loadPrefs();
+    await initRecovery();
+    await joinTabs(context);
     if (state.secondary && !state.tabsPort) {
       showBanner("This tab is no longer connected to its dashboard.");
       return;

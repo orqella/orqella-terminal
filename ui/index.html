@@ -22,6 +22,7 @@
 
     <main class="stage" id="stage">
       <div id="machine" class="machine"></div>
+      <p id="recoveryStatus" class="small bad" role="status" hidden></p>
       <div class="banner" id="banner" role="status" hidden>
         <span id="bannerText">Connection lost</span>
         <button class="button ghost small-button" id="reconnectButton" type="button">Reconnect</button>
@@ -66,6 +67,8 @@
       <p class="sheet-label">Actions</p>
       <div class="action-list" id="actionList">
         <button type="button" data-menu="paste"><span>Paste</span><small>From clipboard</small></button>
+        <button type="button" id="savedPastes"><span>Saved pastes</span><small>Review without inserting</small></button>
+        <button type="button" id="discardPastes"><span>Discard saved pastes</span><small>Clear this view's paste drafts</small></button>
         <button type="button" data-menu="copy"><span>Copy selection</span><small>Selected terminal text</small></button>
         <button type="button" data-menu="select"><span>Select text</span><small>Long press or drag</small></button>
         <button type="button" data-menu="select-all"><span>Select all</span><small>Whole buffer</small></button>

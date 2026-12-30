@@ -53,6 +53,14 @@ closed. Create a tab with **＋**; close it from the tab strip or the menu. The
 page uses its own confirmation dialog because module iframes cannot use the
 browser's native `confirm()` modal.
 
+On a host with device-local view recovery, reload restores this view's tab
+selection and reattaches only matching surviving sessions. An ended session
+stays ended; recovery does not create a replacement shell or replay input.
+Paste-sheet edits are checkpointed separately from the PTY. **Saved pastes**
+lets you review them without inserting anything, including pastes whose
+insertion was unconfirmed. **Discard saved pastes** clears those drafts.
+Storage failures remain visible and keep the live view usable.
+
 With an instance-tabs Dashboard, **＋** offers the machines running this
 version of Terminal. If only one is available, it opens a tab directly.
 Each machine runs its own shell and handles its own keyboard input, output,

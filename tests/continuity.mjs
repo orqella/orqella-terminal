@@ -2,24 +2,32 @@ import test from "node:test";
 import assert from "node:assert/strict";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 
-async function openTerminal(t) {
+async function openTerminal(t, { recovery = false, saved = null, sessions = null, readyCount = 1 } = {}) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 700 }, hasTouch: true });
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  await page.addInitScript(() => {
+  await page.addInitScript(({ recovery, saved, sessions }) => {
     const session = { id: "one", title: "Example", status: "running" };
     window.writes = [];
     window.sockets = [];
+    window.checkpoints = [];
+    if (recovery) Object.defineProperty(navigator, "clipboard", { value: {
+      async readText() { throw Error("Unavailable"); },
+    } });
     window.orqella = {
-      ready(fn) { fn({node:{name:"Studio"}}); },
+      ready(fn) { fn({node:{name:"Studio"}, ...(recovery && { view_state: 1 })}); },
       onContext(fn) { window.pause = paused => fn({node:{name:"Studio"}, paused}); },
+      async viewState({ restore }) {
+        if (!await restore(saved)) throw Error("Restore rejected");
+        return { async save(value, options) { checkpoints.push(structuredClone({ value, options })); } };
+      },
       async call(method, args) {
         if (method !== "backend.request") return {};
         if (args.method !== "GET") writes.push(args.method);
-        return { ws_token:"mock", sessions:[session] };
+        return { ws_token:"mock", sessions:sessions || [session] };
       },
     };
     window.WebSocket = class {
@@ -35,10 +43,10 @@ async function openTerminal(t) {
       send(raw) { const p = JSON.parse(raw); if (p.type === "input") writes.push(p.data); }
       close() { this.readyState = 3; this.onclose(); }
     };
-  });
+  }, { recovery, saved, sessions });
   await page.goto(new URL("../ui/index.html", import.meta.url).href);
   const ready = n => page.waitForFunction(n => sockets.length === n && sockets.at(-1).readyState === 1, n);
-  await ready(1);
+  if (readyCount) await ready(readyCount);
   return { page, ready, errors };
 }
 
@@ -66,6 +74,37 @@ test("mobile modifiers apply once to soft keyboard input, including combined Ctr
   await alt.tap();
   await page.keyboard.type("x");
   assert.deepEqual(await page.evaluate(() => writes), ["\x03", "c", "\x1bb", "\x1b\x04", "\x1a", "x"]);
+  assert.deepEqual(errors, []);
+});
+
+test("renderer restoration reattaches only the saved terminal and never inserts a saved paste", async t => {
+  const { page, errors } = await openTerminal(t, { recovery: true, saved: {
+    sessions: [{ id: "one", created: "" }], active: "one",
+    drafts: [{ session: "one", text: "unsent command", uncertain: true }],
+  } });
+  assert.deepEqual(await page.evaluate(() => writes), []);
+  await page.locator("#menuButton").tap();
+  await page.locator("#savedPastes").click();
+  assert.match(await page.locator("#textSheetInput").inputValue(), /insertion unconfirmed.*\nunsent command/);
+  assert.equal(await page.locator("#textSheetInput").getAttribute("readonly"), "");
+  await page.locator("#textSheetOk").click();
+  assert.deepEqual(await page.evaluate(() => writes), []);
+  await page.locator("#menuButton").tap();
+  await page.locator('[data-menu="paste"]').click();
+  assert.equal(await page.locator("#textSheetInput").inputValue(), "unsent command");
+  await page.locator("#textSheetInput").fill("new unsent text");
+  await page.waitForFunction(() => checkpoints.at(-1)?.value.drafts[0]?.text === "new unsent text");
+  await page.locator("#textSheetCancel").click();
+  assert.deepEqual(await page.evaluate(() => writes), []);
+  assert.deepEqual(errors, []);
+});
+
+test("ended or replaced saved terminals do not create a new shell during recovery", async t => {
+  const { page, errors } = await openTerminal(t, { recovery: true, readyCount: 0, saved: {
+    sessions: [{ id: "one", created: "original" }], active: "one", drafts: [],
+  }, sessions: [{ id: "one", created_at: "replacement", title: "Different", status: "running" }] });
+  await page.locator("#emptyState").waitFor();
+  assert.deepEqual(await page.evaluate(() => ({ writes, sockets: sockets.length })), { writes: [], sockets: 0 });
   assert.deepEqual(errors, []);
 });
 
